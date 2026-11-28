@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Riego del invernadero con ESP32 · Simulación</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <!-- Three.js moderno (módulos ES). La escena está en js/escena/ -->
+  <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+  </script>
+
+  <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/estilos.css">
+  <link rel="stylesheet" href="css/tablero.css">
+</head>
+<body>
+
+  <!-- 3D WebGL Canvas -->
+  <div id="canvas-container"></div>
+
+  <!-- 3D CSS2DRenderer Labels Layer + Leyenda de Marcadores ①-⑦ -->
+  <div id="labels-layer">
+    <div style="display:none;">
+      <span id="tag-suelo">50%</span>
+      <span id="tag-ldr">65%</span>
+      <span id="tag-dht">24°C / 60%</span>
+      <span id="tag-tanque">75%</span>
+      <span id="tag-servo">0°</span>
+      <span id="tag-rele">OFF</span>
+    </div>
+  </div>
+
+  <!-- Leyenda oculta (mantenida en DOM por compatibilidad) -->
+  <div id="legend-3d"></div>
+
+  <!-- Tooltip flotante de hover 3D -->
+  <div id="hover-tooltip-3d"></div>
+
+  <!-- Ayuda flotante: explica qué hace cada control (atributo data-tip) -->
+  <div id="ui-tip" role="tooltip"></div>
+
+  <!-- Regla en milímetros (niveles 2 y 3) -->
+  <div id="regla-mm"><div id="regla-barra"></div><span id="regla-txt">10 mm</span><small>tamaño real</small></div>
+
+  <!-- Mini HUD flotante cuando los paneles laterales están ocultos (Modo Vista Limpia) -->
+  <div id="mini-hud-bar" class="lg-surface">
+    <div class="mini-metric">Suelo <strong id="mini-suelo">50.0%</strong></div>
+    <div class="mini-metric">Tanque <strong id="mini-tanque">75.0%</strong></div>
+    <div class="mini-metric">Clima <strong id="mini-clima">24.0°C</strong></div>
+    <div class="mini-metric">Bomba <strong id="mini-bomba" style="color:#94a3b8;">OFF</strong></div>
+    <button class="cam-btn active" onclick="toggleModoPresentacion()" style="padding:3px 9px;font-size: 0.75rem;">Mostrar paneles</button>
+  </div>
+
+  <!-- TOP NAVIGATION BAR -->
+  <header class="top-bar lg-surface">
+    <div class="marca">
+      <svg class="marca-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c3.6 4.6 6 8.1 6 11.1a6 6 0 0 1-12 0c0-3 2.4-6.5 6-11.1z" fill="currentColor"/></svg>
+      <div class="marca-txt"><strong>Riego del invernadero</strong><span>ESP32 con MicroPython, por J. Godoy y M. Sandoval</span></div>
+    </div>
+
+    <div class="main-view-tabs" role="tablist">
+      <button class="view-tab-btn active" id="tab-btn-3d" onclick="switchMainView('3d')" data-testid="switch-view-3d">Maqueta 3D</button>
+      <button class="view-tab-btn wokwi-tab" id="tab-btn-wokwi" onclick="switchMainView('wokwi')" data-testid="switch-view-wokwi">Circuito y código</button>
+    </div>
+
+    <nav class="camera-nav simple-nav" id="nav-cameras-3d" aria-label="Controles de la maqueta">
+      <button class="barra-btn" data-cam="overview" onclick="setCameraView('overview')"
+              data-tip="Vuelve a ver toda la instalación. Para acercarte a una pieza, haz clic sobre ella.">Vista general</button>
+      <button class="barra-btn" id="btn-tour" onclick="iniciarTourGuiado()"
+              data-tip="Ocho pasos que explican el sistema solos: la cámara se mueve y se aplican las situaciones.">Recorrido guiado</button>
+      <div class="top-actions" id="top-actions-3d">
+        <button class="barra-btn" id="btn-view-menu" onclick="toggleMenuVista3D(event)" aria-haspopup="true">Capas</button>
+        <div class="view-options-menu" id="view-options-dropdown" onclick="event.stopPropagation()">
+          <button class="view-opt-item layer-item active" id="btn-cables" onclick="toggleCables3D()">
+            <span><b>Cables y señales</b><small>Por dónde viaja la información entre sensores, ESP32 y actuadores.</small></span>
+            <span class="layer-state">ON</span>
+          </button>
+          <button class="view-opt-item layer-item active" id="btn-etiquetas" onclick="toggleEtiquetas3D()">
+            <span><b>Nombres de las piezas</b><small>Los números del 1 al 7 sobre la maqueta.</small></span>
+            <span class="layer-state">ON</span>
+          </button>
+          <button class="view-opt-item layer-item" id="btn-xray" onclick="toggleRayosX()">
+            <span><b>Ver a través</b><small>El invernadero y el gabinete se vuelven transparentes.</small></span>
+            <span class="layer-state">OFF</span>
+          </button>
+          <button class="view-opt-item layer-item" id="btn-seguir" onclick="toggleSeguirAccion()">
+            <span><b>La cámara sigue la orden</b><small>Cuando el ESP32 decide, la cámara viaja del gabinete a la bomba, la válvula y las plantas.</small></span>
+            <span class="layer-state">OFF</span>
+          </button>
+          <div class="menu-foot">Fluidez actual: <span id="fps-counter">60 FPS</span>. La calidad se ajusta sola.</div>
+        </div>
+      </div>
+      <div class="time-group" data-tip="El tiempo de la simulación: el suelo se seca y el tanque se vacía. Pausa, acelera diez veces o simula un día entero en dos minutos.">
+        <button class="time-btn" id="btn-fisica" onclick="toggleFisicaContinua()" data-testid="toggle-physics">Pausa</button>
+        <button class="time-btn" id="btn-vel" onclick="cambiarVelocidadTiempo()">×1</button>
+        <button class="time-btn dia-btn" id="btn-dia" onclick="toggleSimularDia()">Simular un día <span id="reloj-dia">06:00</span></button>
+      </div>
+    </nav>
+  </header>
+
+  <!-- =======================================================================
+       CAPA DE VISTA WOKWI + CÓDIGO (SE ACTIVA AL PULSAR EL BOTÓN WOKWI)
+       ======================================================================= -->
+  <section id="wokwi-view-layer">
+    <!-- LADO IZQUIERDO: CIRCUITO INTERACTIVO WOKWI (RÉPLICA EXACTA DEL PDF) -->
+    <div class="wokwi-canvas-pane">
+      <div class="wokwi-toolbar">
+        <div class="wokwi-play-group">
+          <button class="w-circle-btn w-btn-green" onclick="toggleFisicaContinua()" title="Play / Pause Simulación">
+            <span id="w-play-icon">⏸</span>
+          </button>
+          <button class="w-circle-btn w-btn-dark" onclick="rellenarEstanque()" title="Reiniciar / Rellenar Estanque">
+            ↻
+          </button>
+          <div class="w-circle-btn w-btn-blue" title="Wi-Fi Wokwi-GUEST Conectado">
+            📶
+          </div>
+          <span style="font-size:0.75rem;color:#a1a1aa;font-weight:600;">
+            Wokwi Simulator • <span style="color:#38bdf8;">Wokwi-GUEST (10.0.1.15)</span>
+          </span>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="scenario-btn" style="padding:5px 10px;background:#1e293b;border-color:#38bdf8;" onclick="aplicarEscenario('seco')">
+            🌵 Probar Riego (&lt;40%)
+          </button>
+          <button class="scenario-btn danger" style="padding:5px 10px;background:#1e293b;border-color:#f43f5e;" onclick="aplicarEscenario('critico')">
+            🚨 Probar Tanque Vacío
+          </button>
+          <div class="wokwi-clock-pill">
+            <span id="w-sim-clock">00:00.0</span>
+            <span style="color:#065f46;">100%</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Popovers de edición rápida de los 4 sensores como en Wokwi -->
+      <div class="wokwi-sensor-popovers">
+        <div class="w-pop-item">
+          <div class="w-pop-title">
+            <span>Potenciómetro Suelo (D34)</span>
+            <strong id="w-lbl-suelo">50.0%</strong>
+          </div>
+          <input type="range" id="w-sld-suelo" min="0" max="100" step="0.5" value="50" oninput="syncFromWokwi('suelo', this.value)">
+        </div>
+        <div class="w-pop-item">
+          <div class="w-pop-title">
+            <span>HC-SR04 Dist. (D5/D18)</span>
+            <strong id="w-lbl-dist">50 cm</strong>
+          </div>
+          <input type="range" id="w-sld-dist" min="10" max="195" step="1" value="50" oninput="syncFromWokwi('dist', this.value)">
+        </div>
+        <div class="w-pop-item">
+          <div class="w-pop-title">
+            <span>LDR Radiación (D35)</span>
+            <strong id="w-lbl-ldr">65%</strong>
+          </div>
+          <input type="range" id="w-sld-ldr" min="0" max="100" step="1" value="65" oninput="syncFromWokwi('ldr', this.value)">
+        </div>
+        <div class="w-pop-item">
+          <div class="w-pop-title">
+            <span>DHT22 Temp (D4)</span>
+            <strong id="w-lbl-temp">24.0°C</strong>
+          </div>
+          <input type="range" id="w-sld-temp" min="10" max="42" step="0.5" value="24" oninput="syncFromWokwi('temp', this.value)">
+        </div>
+      </div>
+
+      <!-- DIAGRAMA INTERACTIVO SVG (IDÉNTICO A LAS FIGURAS 1, 2, 3 Y 4 DEL PDF) -->
+      <div class="wokwi-svg-wrapper">
+        <svg class="wokwi-svg" viewBox="0 0 920 540" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <filter id="glow-green" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="6" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+            <filter id="glow-red" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="7" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+
+          <!-- ==================== CABLES DE CONEXIÓN (WIRES) ==================== -->
+          <!-- Potenciómetro (GND, SIG->D34, VCC->3V3) -->
+          <path d="M 305 140 L 305 425 L 400 425" stroke="#000" stroke-width="3" fill="none" />
+          <path d="M 335 140 L 335 450 L 400 450" stroke="#ef4444" stroke-width="3" fill="none" />
+          <path id="wire-suelo" class="wire-flow" d="M 320 140 L 320 330 L 400 330" stroke="#22c55e" stroke-width="3.2" fill="none" />
+
+          <!-- Sensor LDR (VCC->3V3, GND, AO->D35) -->
+          <path d="M 605 100 L 625 100 L 625 450 L 400 450" stroke="#ef4444" stroke-width="2.5" fill="none" />
+          <path d="M 605 112 L 615 112 L 615 425 L 400 425" stroke="#000" stroke-width="2.5" fill="none" />
+          <path id="wire-ldr" class="wire-flow" d="M 605 134 L 640 134 L 640 342 L 400 342" stroke="#eab308" stroke-width="3" fill="none" />
+
+          <!-- Sensor DHT22 (VCC, SDA->D4, GND) -->
+          <path d="M 225 320 L 225 450 L 400 450" stroke="#ef4444" stroke-width="2.5" fill="none" />
+          <path d="M 255 320 L 255 425 L 400 425" stroke="#000" stroke-width="2.5" fill="none" />
+          <path id="wire-dht" class="wire-flow" d="M 235 320 L 235 365 L 485 365" stroke="#3b82f6" stroke-width="3" fill="none" />
+
+          <!-- Sensor Ultrasónico HC-SR04 (VCC->VIN, TRIG->D5, ECHO->Divisor R1/R2->D18, GND) -->
+          <path d="M 218 465 L 218 440 L 400 440" stroke="#ef4444" stroke-width="2.5" fill="none" />
+          <path id="wire-trig" class="wire-flow" d="M 228 465 L 228 380 L 485 380" stroke="#f97316" stroke-width="3" fill="none" />
+          <!-- Echo a R1 (1k) y R2 (2k) -> GPIO 18 -->
+          <path id="wire-echo" class="wire-flow" d="M 238 465 L 238 492 L 315 492" stroke="#a855f7" stroke-width="3" fill="none" />
+          <path d="M 365 492 L 385 492 L 385 392 L 485 392" stroke="#a855f7" stroke-width="3" fill="none" />
+          <path d="M 375 492 L 375 518 L 365 518" stroke="#a855f7" stroke-width="2.5" fill="none" />
+          <path d="M 315 518 L 248 518 L 248 465" stroke="#000" stroke-width="2.5" fill="none" />
+
+          <!-- Servomotor SG90 (PWM->D13, V+->VIN, GND) -->
+          <path id="wire-servo" class="wire-flow" d="M 675 148 L 655 148 L 655 415 L 400 415" stroke="#ec4899" stroke-width="3.2" fill="none" />
+          <path d="M 675 158 L 665 158 L 665 440 L 400 440" stroke="#ef4444" stroke-width="2.5" fill="none" />
+          <path d="M 675 168 L 670 168 L 670 425 L 485 425" stroke="#000" stroke-width="2.5" fill="none" />
+
+          <!-- Módulo Relé 5V (VCC, GND, IN->D2) -->
+          <path d="M 695 315 L 675 315 L 675 440 L 400 440" stroke="#ef4444" stroke-width="2.5" fill="none" />
+          <path d="M 695 327 L 682 327 L 682 425 L 485 425" stroke="#000" stroke-width="2.5" fill="none" />
+          <path id="wire-rele" d="M 695 339 L 485 339" stroke="#3b82f6" stroke-width="3.2" fill="none" />
+
+          <!-- LED Verde Bomba (GPIO 19 -> Resistor 220 -> LED -> GND) -->
+          <path id="wire-led-v" d="M 485 400 L 660 400 L 660 475" stroke="#22c55e" stroke-width="3" fill="none" />
+          <path d="M 672 460 L 672 425 L 485 425" stroke="#000" stroke-width="2.5" fill="none" />
+
+          <!-- LED Rojo Alerta (GPIO 21 -> Resistor 220 -> LED -> GND) -->
+          <path id="wire-led-r" d="M 485 410 L 730 410 L 730 475" stroke="#ef4444" stroke-width="3" fill="none" />
+          <path d="M 742 460 L 742 425 L 485 425" stroke="#000" stroke-width="2.5" fill="none" />
+
+          <!-- ==================== COMPONENTE 1: POTENCIÓMETRO SUELO ==================== -->
+          <g transform="translate(285, 55)" style="cursor:pointer;" onclick="aplicarEscenario('seco')">
+            <rect x="0" y="0" width="70" height="75" rx="8" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.5" />
+            <circle cx="35" cy="35" r="26" fill="#e2e8f0" stroke="#475569" stroke-width="2" />
+            <!-- Perilla rotativa dinámica según humedad de suelo -->
+            <g id="w-pot-knob" transform="rotate(0, 35, 35)">
+              <circle cx="35" cy="35" r="20" fill="#f8fafc" />
+              <line x1="35" y1="35" x2="35" y2="16" stroke="#0f172a" stroke-width="4" stroke-linecap="round" />
+            </g>
+            <!-- Pines GND, SIG, VCC -->
+            <rect x="17" y="75" width="6" height="12" fill="#94a3b8" />
+            <rect x="32" y="75" width="6" height="12" fill="#94a3b8" />
+            <rect x="47" y="75" width="6" height="12" fill="#94a3b8" />
+            <text x="35" y="-8" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="600">Humedad Suelo (D34)</text>
+          </g>
+
+          <!-- ==================== COMPONENTE 2: MÓDULO LDR RADIACIÓN ==================== -->
+          <g transform="translate(505, 85)">
+            <rect x="0" y="0" width="95" height="58" rx="4" fill="#1e3a8a" stroke="#3b82f6" stroke-width="1.5" />
+            <!-- Fotorresistencia LDR circular a la izquierda -->
+            <circle cx="-12" cy="29" r="14" fill="#fde047" stroke="#ca8a04" stroke-width="2" />
+            <path d="M -18 23 Q -12 29 -6 23 M -18 29 Q -12 35 -6 29 M -18 35 Q -12 41 -6 35" stroke="#dc2626" stroke-width="1.8" fill="none" />
+            <!-- Chip comparador LM393 y potenciómetro azul -->
+            <rect x="22" y="18" width="22" height="22" fill="#0f172a" />
+            <rect x="55" y="16" width="20" height="20" fill="#0284c7" />
+            <circle cx="65" cy="26" r="6" fill="#e2e8f0" />
+            <circle cx="82" cy="12" r="3.5" fill="#22c55e" />
+            <text x="48" y="-8" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="600">LDR GL5528 (D35)</text>
+            <text x="86" y="18" fill="#cbd5e1" font-size="7" text-anchor="end">VCC</text>
+            <text x="86" y="30" fill="#cbd5e1" font-size="7" text-anchor="end">GND</text>
+            <text x="86" y="50" fill="#fde047" font-size="7" text-anchor="end">AO</text>
+          </g>
+
+          <!-- ==================== COMPONENTE 3: SENSOR CLIMA DHT22 ==================== -->
+          <g transform="translate(210, 215)">
+            <rect x="0" y="0" width="60" height="88" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" />
+            <!-- Rejilla de ventilación del DHT22 -->
+            <line x1="10" y1="14" x2="50" y2="14" stroke="#475569" stroke-width="3" />
+            <line x1="10" y1="24" x2="50" y2="24" stroke="#475569" stroke-width="3" />
+            <line x1="10" y1="34" x2="50" y2="34" stroke="#475569" stroke-width="3" />
+            <line x1="10" y1="44" x2="50" y2="44" stroke="#475569" stroke-width="3" />
+            <text x="30" y="68" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="800">DHT22</text>
+            <text x="30" y="80" text-anchor="middle" fill="#0284c7" font-size="8.5" font-weight="700" id="svg-dht-val">24°C • 60%</text>
+            <!-- 4 pines inferiores -->
+            <rect x="13" y="88" width="4" height="16" fill="#94a3b8" />
+            <rect x="23" y="88" width="4" height="16" fill="#94a3b8" />
+            <rect x="33" y="88" width="4" height="16" fill="#94a3b8" />
+            <rect x="43" y="88" width="4" height="16" fill="#94a3b8" />
+          </g>
+
+          <!-- ==================== COMPONENTE 4: ULTRASONIDO HC-SR04 + DIVISOR ==================== -->
+          <g transform="translate(155, 385)">
+            <rect x="0" y="0" width="145" height="65" rx="5" fill="#0284c7" stroke="#7dd3fc" stroke-width="1.5" />
+            <!-- Dos cilindros ultrasónicos T y R -->
+            <circle cx="34" cy="32" r="24" fill="#cbd5e1" stroke="#64748b" stroke-width="3" />
+            <circle cx="34" cy="32" r="15" fill="#334155" />
+            <circle cx="111" cy="32" r="24" fill="#cbd5e1" stroke="#64748b" stroke-width="3" />
+            <circle cx="111" cy="32" r="15" fill="#334155" />
+            <text x="72" y="25" text-anchor="middle" fill="#fff" font-size="9" font-weight="700">HC-SR04</text>
+            <text x="72" y="42" text-anchor="middle" fill="#fde047" font-size="9" font-weight="700" id="svg-hc-val">50 cm</text>
+            <!-- Pines VCC, TRIG, ECHO, GND -->
+            <rect x="61" y="65" width="4" height="15" fill="#e2e8f0" />
+            <rect x="71" y="65" width="4" height="15" fill="#e2e8f0" />
+            <rect x="81" y="65" width="4" height="15" fill="#e2e8f0" />
+            <rect x="91" y="65" width="4" height="15" fill="#e2e8f0" />
+          </g>
+
+          <!-- Resistores del Divisor de Tensión (R1 = 1kΩ, R2 = 2kΩ) -->
+          <g transform="translate(315, 486)">
+            <rect x="0" y="0" width="48" height="12" rx="4" fill="#d97706" stroke="#fef08a" stroke-width="1" />
+            <rect x="10" y="0" width="4" height="12" fill="#78350f" />
+            <rect x="20" y="0" width="4" height="12" fill="#000" />
+            <rect x="30" y="0" width="4" height="12" fill="#dc2626" />
+            <text x="24" y="-4" text-anchor="middle" fill="#cbd5e1" font-size="8">R1: 1kΩ</text>
+          </g>
+          <g transform="translate(315, 512)">
+            <rect x="0" y="0" width="48" height="12" rx="4" fill="#d97706" stroke="#fef08a" stroke-width="1" />
+            <rect x="10" y="0" width="4" height="12" fill="#dc2626" />
+            <rect x="20" y="0" width="4" height="12" fill="#000" />
+            <rect x="30" y="0" width="4" height="12" fill="#dc2626" />
+            <text x="24" y="23" text-anchor="middle" fill="#cbd5e1" font-size="8">R2: 2kΩ (3.33V)</text>
+          </g>
+
+          <!-- ==================== COMPONENTE 5: MICROCONTROLADOR ESP32 DEVKIT V1 ==================== -->
+          <g transform="translate(400, 250)">
+            <rect x="0" y="0" width="85" height="215" rx="6" fill="#111827" stroke="#475569" stroke-width="2" />
+            <!-- Blindaje metálico ESP-WROOM-32 -->
+            <rect x="14" y="22" width="57" height="65" rx="3" fill="#9ca3af" stroke="#d1d5db" stroke-width="1.5" />
+            <text x="42.5" y="55" text-anchor="middle" fill="#1f2937" font-size="11" font-weight="800">ESP32</text>
+            <text x="42.5" y="68" text-anchor="middle" fill="#374151" font-size="7" font-weight="700">MicroPython</text>
+            <!-- Conector Micro-USB inferior -->
+            <rect x="28" y="198" width="29" height="19" rx="2" fill="#d1d5db" stroke="#6b7280" />
+            <!-- LED rojo de alimentación ON en la placa ESP32 -->
+            <circle cx="25" cy="185" r="3" fill="#ef4444" filter="url(#glow-red)" />
+            <!-- Etiquetas de pines usados -->
+            <text x="6" y="84" fill="#22c55e" font-size="7.5" font-family="monospace">D34</text>
+            <text x="6" y="96" fill="#eab308" font-size="7.5" font-family="monospace">D35</text>
+            <text x="6" y="168" fill="#ec4899" font-size="7.5" font-family="monospace">D13</text>
+            <text x="6" y="178" fill="#94a3b8" font-size="7.5" font-family="monospace">GND</text>
+            <text x="6" y="192" fill="#ef4444" font-size="7.5" font-family="monospace">VIN</text>
+            <text x="6" y="203" fill="#ef4444" font-size="7.5" font-family="monospace">3V3</text>
+
+            <text x="79" y="92" text-anchor="end" fill="#3b82f6" font-size="7.5" font-family="monospace">D2</text>
+            <text x="79" y="118" text-anchor="end" fill="#3b82f6" font-size="7.5" font-family="monospace">D4</text>
+            <text x="79" y="133" text-anchor="end" fill="#f97316" font-size="7.5" font-family="monospace">D5</text>
+            <text x="79" y="145" text-anchor="end" fill="#a855f7" font-size="7.5" font-family="monospace">D18</text>
+            <text x="79" y="155" text-anchor="end" fill="#22c55e" font-size="7.5" font-family="monospace">D19</text>
+            <text x="79" y="165" text-anchor="end" fill="#ef4444" font-size="7.5" font-family="monospace">D21</text>
+          </g>
+
+          <!-- ==================== COMPONENTE 6: SERVOMOTOR SG90 (VÁLVULA D13) ==================== -->
+          <g transform="translate(685, 110)">
+            <rect x="0" y="15" width="110" height="54" rx="6" fill="#4b5563" stroke="#9ca3af" stroke-width="1.5" />
+            <circle cx="80" cy="42" r="22" fill="#374151" />
+            <!-- Brazo móvil del Servomotor SG90 que rota dinámicamente según state.valvula_angulo -->
+            <g id="w-servo-horn" transform="rotate(0, 80, 42)">
+              <rect x="72" y="-22" width="16" height="72" rx="8" fill="#e5e7eb" stroke="#9ca3af" stroke-width="1.5" />
+              <circle cx="80" cy="42" r="7" fill="#9ca3af" />
+              <circle cx="80" cy="-10" r="3" fill="#374151" />
+              <circle cx="80" cy="2" r="3" fill="#374151" />
+              <circle cx="80" cy="14" r="3" fill="#374151" />
+            </g>
+            <text x="55" y="86" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="600">
+              Servomotor SG90: <tspan id="svg-servo-val" fill="#38bdf8" font-weight="800">0°</tspan>
+            </text>
+          </g>
+
+          <!-- ==================== COMPONENTE 7: MÓDULO RELÉ 5V (BOMBA D2) ==================== -->
+          <g transform="translate(695, 295)">
+            <rect x="0" y="0" width="115" height="68" rx="5" fill="#dc2626" stroke="#f87171" stroke-width="1.5" />
+            <!-- Cubo azul Songle Relay -->
+            <rect x="35" y="8" width="58" height="52" rx="3" fill="#2563eb" stroke="#60a5fa" stroke-width="1" />
+            <text x="64" y="34" text-anchor="middle" fill="#fff" font-size="11" font-weight="800">Relay</text>
+            <text x="64" y="46" text-anchor="middle" fill="#bfdbfe" font-size="7.5">10A 250VAC</text>
+            <!-- LED verde de activación en el módulo relé -->
+            <circle id="svg-rele-led" cx="16" cy="54" r="4.5" fill="#14532d" />
+            <text x="57" y="-8" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="600">
+              Relé 5V (D2): <tspan id="svg-rele-val" fill="#94a3b8" font-weight="800">OFF</tspan>
+            </text>
+          </g>
+
+          <!-- ==================== COMPONENTE 8: LED VERDE (BOMBA D19) Y ROJO (ALERTA D21) ==================== -->
+          <!-- LED Verde (GPIO 19) -->
+          <g transform="translate(650, 435)">
+            <circle id="svg-led-verde" cx="16" cy="14" r="13" fill="#065f46" stroke="#10b981" stroke-width="1.5" />
+            <text x="16" y="58" text-anchor="middle" fill="#34d399" font-size="9.5" font-weight="700">Bomba Activa</text>
+            <text x="16" y="69" text-anchor="middle" fill="#94a3b8" font-size="8">(GPIO 19)</text>
+          </g>
+
+          <!-- LED Rojo (GPIO 21) -->
+          <g transform="translate(720, 435)">
+            <circle id="svg-led-rojo" cx="16" cy="14" r="13" fill="#7f1d1d" stroke="#f43f5e" stroke-width="1.5" />
+            <text x="16" y="58" text-anchor="middle" fill="#fb7185" font-size="9.5" font-weight="700">Tanque Bajo</text>
+            <text x="16" y="69" text-anchor="middle" fill="#94a3b8" font-size="8">(GPIO 21)</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+
+    <!-- LADO DERECHO: EDITOR DE CÓDIGO (main.py / diagram.json / Dashboard) + MONITOR SERIE -->
+    <div class="wokwi-code-pane">
+      <div class="wokwi-editor-tabs">
+        <div class="w-tab-list">
+          <button class="w-file-tab active" id="wtab-main" onclick="switchCodeTab('main')">
+            🐍 main.py
+          </button>
+          <button class="w-file-tab" id="wtab-diagram" onclick="switchCodeTab('diagram')">
+            ⚙️ diagram.json
+          </button>
+          <button class="w-file-tab" id="wtab-dash" onclick="switchCodeTab('dash')">
+            🌐 Dashboard Web (10.0.1.15)
+          </button>
+        </div>
+        <button class="copy-code-btn" id="btn-copy-code" onclick="copiarCodigoActual()">
+          📋 Copiar Código
+        </button>
+      </div>
+
+      <div class="editor-body">
+        <!-- Pestaña 1: Código main.py -->
+        <pre class="code-pre" id="code-main-box"></pre>
+
+        <!-- Pestaña 2: Manifiesto diagram.json -->
+        <pre class="code-pre" id="code-diagram-box" style="display:none;"></pre>
+
+        <!-- Pestaña 3: Dashboard Web Embebido del ESP32 en vivo -->
+        <div id="embedded-dashboard-preview">
+          <h2 style="color:#38bdf8;font-size:1.2rem;margin-bottom:4px;">ESTACIÓN AGROMETEOROLÓGICA (ESP32)</h2>
+          <p style="color:#94a3b8;font-size:0.8rem;margin-bottom:14px;">Vista en vivo del HTML_DASHBOARD servido por main.py en el puerto 80</p>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;">
+            <div style="background:#1e293b;padding:12px;border-radius:10px;border:1px solid #334155;">
+              <div style="font-size:0.75rem;color:#94a3b8;">Humedad Suelo</div>
+              <div style="font-size:1.45rem;font-weight:bold;color:#38bdf8;" id="emb-hs">50.0 %</div>
+            </div>
+            <div style="background:#1e293b;padding:12px;border-radius:10px;border:1px solid #334155;">
+              <div style="font-size:0.75rem;color:#94a3b8;">Temp. Ambiente</div>
+              <div style="font-size:1.45rem;font-weight:bold;color:#38bdf8;" id="emb-ta">24.0 °C</div>
+            </div>
+            <div style="background:#1e293b;padding:12px;border-radius:10px;border:1px solid #334155;">
+              <div style="font-size:0.75rem;color:#94a3b8;">Humedad Aire</div>
+              <div style="font-size:1.45rem;font-weight:bold;color:#38bdf8;" id="emb-ha">60.0 %</div>
+            </div>
+            <div style="background:#1e293b;padding:12px;border-radius:10px;border:1px solid #334155;">
+              <div style="font-size:0.75rem;color:#94a3b8;">Nivel Estanque</div>
+              <div style="font-size:1.45rem;font-weight:bold;color:#38bdf8;" id="emb-nt">75.0 %</div>
+            </div>
+            <div style="background:#1e293b;padding:12px;border-radius:10px;border:1px solid #334155;">
+              <div style="font-size:0.75rem;color:#94a3b8;">Radiación Solar</div>
+              <div style="font-size:1.45rem;font-weight:bold;color:#38bdf8;" id="emb-rs">65.0 %</div>
+            </div>
+            <div style="background:#1e293b;padding:12px;border-radius:10px;border:1px solid #334155;">
+              <div style="font-size:0.75rem;color:#94a3b8;">VPD Clima</div>
+              <div style="font-size:1.45rem;font-weight:bold;color:#38bdf8;" id="emb-vpd">1.19 kPa</div>
+            </div>
+          </div>
+          <div style="background:#1e293b;padding:14px;border-radius:10px;border:1px solid #334155;">
+            <div style="font-size:0.75rem;color:#94a3b8;margin-bottom:6px;">Estado de Actuadores</div>
+            <p id="emb-act" style="font-weight:700;margin-bottom:12px;">Bomba: APAGADA | Válvula: 0° | Modo: AUTOMATICO</p>
+            <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+              <button onclick="setModoDirecto('AUTOMATICO')" style="background:#0369a1;color:#fff;border:none;padding:9px 14px;border-radius:6px;font-weight:bold;cursor:pointer;">Modo AUTO</button>
+              <button onclick="setModoDirecto('MANUAL')" style="background:#0369a1;color:#fff;border:none;padding:9px 14px;border-radius:6px;font-weight:bold;cursor:pointer;">Modo MANUAL</button>
+              <button onclick="setModoYAccion(true)" style="background:#047857;color:#fff;border:none;padding:9px 14px;border-radius:6px;font-weight:bold;cursor:pointer;">Bomba ON</button>
+              <button onclick="setModoYAccion(false)" style="background:#b91c1c;color:#fff;border:none;padding:9px 14px;border-radius:6px;font-weight:bold;cursor:pointer;">Bomba OFF</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Monitor Serie de Wokwi en vivo -->
+      <div class="wokwi-serial-pane">
+        <div class="wokwi-serial-header">
+          <span>📟 WOKWI SERIAL MONITOR (MicroPython REPL • 115200 baud)</span>
+          <span style="color:#34d399;">● Running main.py</span>
+        </div>
+        <div class="wokwi-serial-output" id="wokwi-serial-box"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- BOTONES PLEGABLES DE LOS PANELES LATERALES -->
+  <button class="dock-toggle-tab" id="btn-collapse-left" onclick="toggleDock('left')" title="Plegar / Desplegar Panel de Ajustes">‹</button>
+  <button class="dock-toggle-tab" id="btn-collapse-right" onclick="toggleDock('right')" title="Plegar / Desplegar Panel de Estado">›</button>
+
+  <!-- ================= LO QUE MIDE (sensores) ================= -->
+  <aside class="left-dock lg-surface" id="dock-left-3d">
+    <header class="panel-cab">
+      <h2>Lo que mide</h2>
+      <p>Arrastra la aguja de cada medidor para cambiar lo que lee el sensor.</p>
+    </header>
+
+    <section class="sense-card" id="card-suelo" data-comp="suelo">
+      <button class="sense-head" onclick="abrirSensor('suelo')" aria-expanded="false">
+        <span class="sense-name">Humedad del suelo</span>
+        <span class="sense-val" id="val-suelo">50.0%</span>
+      </button>
+      <div class="medidor" style="--fondo: linear-gradient(90deg, var(--z-seco) 0 40%, var(--z-bien) 40% 70%, var(--z-agua) 70% 100%)">
+        <input type="range" id="sld-suelo" min="0" max="100" step="0.5" value="50" oninput="onSensorChange()" data-testid="slider-suelo" aria-label="Humedad del suelo">
+        <div class="marcas"><span style="left:40%">40</span><span style="left:70%">70</span></div>
+      </div>
+      <p class="sense-chip" id="st-suelo">Bien</p>
+      <div class="sense-body">
+        <p class="sense-why">Bajo 40 % el ESP32 empieza a regar y no para hasta llegar a 70 %. Entre ambos valores mantiene lo que estaba haciendo.</p>
+        <div class="sense-tech"><label>Valor exacto <input type="number" id="num-suelo" class="num-input-box" min="0" max="100" step="0.5" value="50.0" oninput="setSensorExacto('suelo', this.value)"> %</label>
+          <span>Sonda en GPIO 34, <span id="adc-suelo">ADC: 2048 (1.65V)</span></span></div>
+      </div>
+    </section>
+
+    <section class="sense-card" id="card-estanque" data-comp="estanque">
+      <button class="sense-head" onclick="abrirSensor('estanque')" aria-expanded="false">
+        <span class="sense-name">Agua en el estanque</span>
+        <span class="sense-val" id="val-tanque">75.0%</span>
+      </button>
+      <div class="medidor" style="--fondo: linear-gradient(90deg, var(--z-agua) 0 75.7%, var(--z-seco) 75.7% 86.5%, var(--z-mal) 86.5% 100%)">
+        <input type="range" id="sld-distancia" min="10" max="195" step="1" value="50" oninput="onSensorChange()" data-testid="slider-distancia" aria-label="Distancia del sensor al agua">
+        <div class="marcas"><span style="left:75.7%">150</span><span style="left:86.5%">170</span></div>
+      </div>
+      <p class="sense-chip" id="st-tanque">Con reserva</p>
+      <div class="sense-body">
+        <p class="sense-why">El medidor es la distancia del sensor al agua, en centímetros: más distancia significa menos agua. Desde 150 cm se enciende el aviso rojo; desde 170 cm la bomba se bloquea para no trabajar en seco.</p>
+        <div class="sense-tech"><label>Distancia <input type="number" id="num-distancia" class="num-input-box" min="10" max="195" step="1" value="50" oninput="setSensorExacto('distancia', this.value)"> cm</label>
+          <span><span id="dist-tanque">Dist: 50 cm</span>, eco de <b id="ui-tof-ms">2.92 ms</b></span>
+          <button class="link-btn" onclick="rellenarEstanque()">Rellenar el estanque</button></div>
+      </div>
+    </section>
+
+    <section class="sense-card" id="card-ldr" data-comp="ldr">
+      <button class="sense-head" onclick="abrirSensor('ldr')" aria-expanded="false">
+        <span class="sense-name">Luz del sol</span>
+        <span class="sense-val" id="val-ldr">65%</span>
+      </button>
+      <div class="medidor" style="--fondo: linear-gradient(90deg, var(--z-neutro) 0 75%, var(--z-seco) 75% 100%)">
+        <input type="range" id="sld-ldr" min="0" max="100" step="1" value="65" oninput="onSensorChange()" data-testid="slider-ldr" aria-label="Luz del sol">
+        <div class="marcas"><span style="left:75%">75</span></div>
+      </div>
+      <p class="sense-chip" id="st-ldr">Normal</p>
+      <div class="sense-body">
+        <p class="sense-why">Con sol fuerte, sobre 75 %, las plantas pierden más agua: si está regando, la válvula abre al máximo.</p>
+        <div class="sense-tech"><label>Valor exacto <input type="number" id="num-ldr" class="num-input-box" min="0" max="100" step="1" value="65" oninput="setSensorExacto('ldr', this.value)"> %</label>
+          <span>Fotocelda en GPIO 35, <span id="adc-ldr">~6,500 lux (PAR)</span></span></div>
+      </div>
+    </section>
+
+    <section class="sense-card" id="card-clima" data-comp="clima">
+      <button class="sense-head" onclick="abrirSensor('clima')" aria-expanded="false">
+        <span class="sense-name">Aire del invernadero</span>
+        <span class="sense-val"><span id="val-temp">24.0 °C</span></span>
+      </button>
+      <div class="medidor doble">
+        <input type="range" id="sld-temp" min="10" max="42" step="0.5" value="24" oninput="onSensorChange()" data-testid="slider-temp" aria-label="Temperatura">
+        <span class="medidor-lbl">Temperatura</span>
+      </div>
+      <div class="medidor doble">
+        <input type="range" id="sld-hr" min="20" max="95" step="1" value="60" oninput="onSensorChange()" data-testid="slider-hr" aria-label="Humedad del aire">
+        <span class="medidor-lbl">Humedad <span id="val-hr">60 %</span></span>
+      </div>
+      <p class="sense-chip" id="st-clima">Solo informa</p>
+      <div class="sense-body">
+        <p class="sense-why">El DHT22 no decide el riego. Con su lectura se calcula el VPD, que dice qué tan seco está el aire: <span id="val-vpd">VPD 1.19 kPa</span>.</p>
+        <div class="sense-tech"><label>Temperatura <input type="number" id="num-temp" class="num-input-box" min="10" max="42" step="0.5" value="24.0" oninput="setSensorExacto('temp', this.value)"> °C</label>
+          <label>Humedad <input type="number" id="num-hr" class="num-input-box" min="20" max="95" step="1" value="60" oninput="setSensorExacto('hr', this.value)"> %</label></div>
+      </div>
+    </section>
+
+    <section class="situaciones">
+      <h3>Probar una situación</h3>
+      <button class="sit-btn" onclick="aplicarEscenario('seco')" data-testid="scen-seco"><b>Suelo seco</b><span>Debe regar con la válvula a 60°</span></button>
+      <button class="sit-btn" onclick="aplicarEscenario('severo')" data-testid="scen-severo"><b>Calor extremo</b><span>Debe abrir la válvula al máximo</span></button>
+      <button class="sit-btn" onclick="aplicarEscenario('capacidad')" data-testid="scen-capacidad"><b>Suelo mojado</b><span>Debe cortar el riego</span></button>
+      <button class="sit-btn" onclick="aplicarEscenario('critico')" data-testid="scen-critico"><b>Tanque vacío</b><span>Debe bloquear la bomba</span></button>
+      <button class="link-btn" onclick="reiniciarValoresDefault()">Volver a los valores iniciales</button>
+    </section>
+  </aside>
+
+  <!-- ================= LO QUE DECIDE / LO QUE HACE ================= -->
+  <aside class="right-dock lg-surface" id="dock-right-3d">
+    <section class="bloque">
+      <header class="panel-cab"><h2>Lo que decide</h2><span id="fsm-mode-badge" class="oculto">AUTOMATICO</span></header>
+      <div class="decision-box" id="decision-card">
+        <div class="decision-header"><span class="decision-title" id="dec-title">En espera</span></div>
+        <p class="decision-phrase" id="dec-phrase"></p>
+        <div class="decision-extra-warn" id="dec-tank-warn"></div>
+        <div class="decision-extra-warn" id="dec-valve-warn">La válvula está cerrada con la bomba encendida: el agua no llega a las plantas.</div>
+      </div>
+    </section>
+
+    <section class="bloque">
+      <header class="panel-cab"><h2>Lo que hace</h2></header>
+      <button class="act-row" onclick="focusComponente('bomba')" data-comp="bomba">
+        <span class="led-dot" id="hud-led-verde"></span>
+        <span class="act-name">Bomba<small>Relé en GPIO 2, salida <span id="hud-txt-rele">baja</span></small></span>
+        <span class="hud-val" id="hud-txt-bomba">Apagada</span>
+      </button>
+      <button class="act-row" onclick="focusComponente('valvula')" data-comp="valvula">
+        <svg class="mini-dial" viewBox="0 0 40 24" aria-hidden="true">
+          <path d="M4 22 A16 16 0 0 1 36 22" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="3"/>
+          <line id="mini-dial-needle" x1="20" y1="22" x2="4" y2="22" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+        <span class="act-name">Válvula<small>Servo SG90 en GPIO 13</small></span>
+        <span class="hud-val" id="hud-txt-servo">0°</span>
+      </button>
+      <button class="act-row" onclick="focusComponente('gabinete')" data-comp="gabinete">
+        <span class="led-dot rojo" id="hud-led-rojo"></span>
+        <span class="act-name">Aviso de tanque bajo<small>LED rojo en GPIO 21</small></span>
+        <span class="hud-val" id="hud-txt-alerta">Apagado</span>
+      </button>
+    </section>
+
+    <section class="bloque">
+      <header class="panel-cab"><h2>Quién da las órdenes</h2></header>
+      <div class="seg selector">
+        <button id="quick-btn-auto" class="active" onclick="setModoDirecto('AUTOMATICO')">El ESP32</button>
+        <button id="quick-btn-man" onclick="setModoDirecto('MANUAL')">Yo, a mano</button>
+      </div>
+      <p class="sense-why" id="modo-expl">El ESP32 decide solo, mirando los sensores.</p>
+      <div class="manual-ctrls" id="manual-ctrls">
+        <span class="mini-lbl">Bomba</span>
+        <div class="seg small">
+          <button id="man-bomba-off" onclick="ordenManual(false, null)">Apagar</button>
+          <button id="man-bomba-on" onclick="ordenManual(true, null)">Encender</button>
+        </div>
+        <span class="mini-lbl">Válvula</span>
+        <div class="seg small three">
+          <button id="man-v-0" onclick="ordenManual(null, 0)">Cerrada</button>
+          <button id="man-v-60" onclick="ordenManual(null, 60)">60°</button>
+          <button id="man-v-90" onclick="ordenManual(null, 90)">90°</button>
+        </div>
+        <p class="sense-why">Aunque mandes tú, si el tanque se vacía la bomba se apaga sola.</p>
+      </div>
+    </section>
+
+    <button class="kodular-open-btn" onclick="toggleKodularModal()"
+            data-tip="La app del celular hecha en Kodular recibe estos mismos datos por Wi-Fi.">Abrir la app del celular</button>
+  </aside>
+
+  <!-- MODAL DE LA APP MÓVIL KODULAR (CONSERVA TODOS LOS IDs k-*, btn-k-*, sld-k-servo) -->
+  <div id="kodular-modal-backdrop" onclick="if(event.target===this) toggleKodularModal()">
+    <div class="phone-mockup">
+      <button onclick="toggleKodularModal()" style="position:absolute;top:10px;right:12px;background:rgba(255,255,255,0.1);border:none;color:#fff;width:26px;height:26px;border-radius:50%;cursor:pointer;font-weight:800;">✕</button>
+      <div class="phone-notch"></div>
+      <div class="kodular-header">
+        <div>
+          <h3>Agro-IoT Precisión (Kodular)</h3>
+          <div style="font-size: 0.75rem;color:#94a3b8;">GET /api/telemetria • 10.0.1.15:80</div>
+        </div>
+        <span id="k-status">● ONLINE</span>
+      </div>
+
+      <div class="kodular-grid">
+        <div class="k-card">
+          <div class="k-lbl">Humedad Suelo</div>
+          <div class="k-val" id="k-suelo">50.0 %</div>
+          <span class="k-badge k-ok" id="k-badge-suelo">Óptimo</span>
+        </div>
+        <div class="k-card">
+          <div class="k-lbl">Clima Dosel</div>
+          <div class="k-val" id="k-clima">24.0 °C</div>
+          <span class="k-badge k-ok" id="k-badge-vpd">VPD 1.19 kPa</span>
+        </div>
+        <div class="k-card">
+          <div class="k-lbl">Reserva Tanque</div>
+          <div class="k-val" id="k-tanque">75.0 %</div>
+          <span class="k-badge k-ok" id="k-badge-tanque">Reserva OK</span>
+        </div>
+        <div class="k-card">
+          <div class="k-lbl">Luz Solar PAR</div>
+          <div class="k-val" id="k-ldr">65.0 %</div>
+          <span class="k-badge k-ok" id="k-badge-wue">WUE +34%</span>
+        </div>
+      </div>
+
+      <div class="kodular-controls">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size: 0.75rem;font-weight:700;color:#e2e8f0;">Control Remoto Kodular</span>
+          <span class="pill-tag" id="k-modo-pill">AUTOMÁTICO</span>
+        </div>
+
+        <button class="mode-switch-btn" id="btn-k-modo" onclick="toggleModoOperacion()" data-testid="btn-modo">
+          Cambiar a Modo MANUAL
+        </button>
+
+        <div class="pump-btn-row">
+          <button class="k-btn k-btn-on" id="btn-k-on" onclick="controlManualBomba(true)" disabled data-testid="btn-bomba-on">
+            Bomba ON
+          </button>
+          <button class="k-btn k-btn-off" id="btn-k-off" onclick="controlManualBomba(false)" disabled data-testid="btn-bomba-off">
+            Bomba OFF
+          </button>
+        </div>
+
+        <div style="font-size: 0.75rem;color:#cbd5e1;display:flex;justify-content:space-between;margin-bottom:4px;">
+          <span>Ángulo Válvula Servo SG90:</span>
+          <span id="k-servo-lbl" style="font-family:'JetBrains Mono',monospace;color:#38bdf8;font-weight:700;">0°</span>
+        </div>
+        <input type="range" id="sld-k-servo" min="0" max="180" step="5" value="0" disabled oninput="controlManualServo(this.value)" data-testid="slider-servo-manual">
+      </div>
+    </div>
+  </div>
+
+  <!-- FICHA TÉCNICA EMERGENTE AL HACER CLIC EN UN COMPONENTE 3D (Sección 8.3 y 13) -->
+  <div id="ficha-tecnica-3d" class="lg-surface">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;">
+      <div>
+        <span class="pill-tag" id="ficha-pin">GPIO --</span>
+        <h3 id="ficha-titulo" style="font-size:0.95rem;font-weight:700;color:#fff;margin-top:6px;">Componente</h3>
+      </div>
+      <button onclick="cerrarFichaTecnica()" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);color:#fff;padding:4px 10px;border-radius:7px;font-size: 0.75rem;font-weight:600;cursor:pointer;">Cerrar (Esc)</button>
+    </div>
+    <p id="ficha-desc" style="font-size:0.78rem;color:#cbd5e1;line-height:1.48;margin-bottom:12px;"></p>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;font-size: 0.75rem;">
+      <div class="lg-inset" style="padding:8px 10px;">
+        <div style="color:#94a3b8;font-size: 0.75rem;font-weight:600;">Alimentación</div>
+        <div id="ficha-vcc" style="font-weight:700;color:#38bdf8;margin-top:2px;">--</div>
+      </div>
+      <div class="lg-inset" style="padding:8px 10px;">
+        <div style="color:#94a3b8;font-size: 0.75rem;font-weight:600;">Rango / Umbral</div>
+        <div id="ficha-rango" style="font-weight:700;color:#34d399;margin-top:2px;">--</div>
+      </div>
+      <div class="lg-inset" style="padding:8px 10px;">
+        <div style="color:#94a3b8;font-size: 0.75rem;font-weight:600;">Interfaz</div>
+        <div id="ficha-interfaz" style="font-weight:700;color:#f8fafc;margin-top:2px;">--</div>
+      </div>
+    </div>
+    <div class="ficha-pie">
+      <span id="ficha-escala"></span>
+      <div id="ficha-acciones"></div>
+    </div>
+  </div>
+
+  <!-- TARJETA DEL RECORRIDO GUIADO DE 7 PASOS (Sección 8.4) -->
+  <div id="tour-bar-3d" class="lg-surface">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <span class="pill-tag" id="tour-step-badge">PASO 1 DE 7</span>
+      <strong id="tour-step-title" style="font-size:0.84rem;color:#38bdf8;">Recorrido General del Sistema</strong>
+      <button onclick="salirTourGuiado()" style="background:rgba(244,63,94,0.16);border:1px solid rgba(244,63,94,0.4);color:#fb7185;padding:3px 9px;border-radius:6px;font-size: 0.75rem;font-weight:700;cursor:pointer;">Salir</button>
+    </div>
+    <p id="tour-step-text" style="font-size:0.78rem;color:#f1f5f9;line-height:1.45;margin-bottom:10px;"></p>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <button class="cam-btn" id="btn-tour-prev" onclick="cambiarPasoTour(-1)">Anterior</button>
+      <div id="tour-dots" style="display:flex;gap:5px;"></div>
+      <button class="cam-btn active" id="btn-tour-next" onclick="cambiarPasoTour(1)">Siguiente</button>
+    </div>
+  </div>
+
+  <!-- CAJÓN PLEGABLE DEL MONITOR SERIE EN VISTA 3D -->
+  <div id="serial-drawer" class="lg-surface">
+    <div class="section-header" style="margin-bottom:6px;">
+      <span>Monitor Serie MicroPython (115200 baud)</span>
+      <button onclick="toggleSerialDrawer()" style="background:transparent;border:none;color:#94a3b8;cursor:pointer;font-weight:700;">✕</button>
+    </div>
+    <div class="serial-box" id="serial-console"></div>
+  </div>
+
+  <!-- BARRA INFERIOR: CADENA CAUSAL INTERACTIVA + BOTÓN MONITOR SERIE -->
+  <footer class="bottom-hud lg-surface" id="hud-bottom-3d">
+    <div class="causal-chain" aria-label="Cadena de control">
+      <div class="chain-step active" id="chain-sensores" onclick="focusComponente('suelo')" title="Los sensores miden y mandan su valor al ESP32">Sensores</div>
+      <span class="chain-arrow active" id="arr-1"></span>
+      <div class="chain-step active" id="chain-esp32" onclick="focusComponente('gabinete')" title="El ESP32 compara con 40 %, 70 % y 170 cm">ESP32</div>
+      <span class="chain-arrow" id="arr-2"></span>
+      <div class="chain-step" id="chain-rele" onclick="focusComponente('rele')" title="El relé en GPIO 2 da corriente a la bomba">Relé</div>
+      <span class="chain-arrow" id="arr-3"></span>
+      <div class="chain-step" id="chain-bomba" onclick="focusComponente('bomba')" title="La bomba empuja el agua del estanque">Bomba</div>
+      <span class="chain-arrow" id="arr-4"></span>
+      <div class="chain-step" id="chain-valvula" onclick="focusComponente('valvula')" title="El servo en GPIO 13 abre la válvula">Válvula <span id="chain-ang-lbl">0°</span></div>
+      <span class="chain-arrow" id="arr-5"></span>
+      <div class="chain-step" id="chain-cultivo" onclick="focusComponente('invernadero')" title="El goteo moja la tierra junto a cada planta">Plantas</div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+      <button class="cam-btn" onclick="toggleSerialDrawer()" id="btn-serial-toggle">
+        Monitor serie
+      </button>
+    </div>
+  </footer>
+  <script src="js/01_codigo_fuente.js"></script>
+  <script src="js/02_vistas.js"></script>
+  <script src="js/03_logica.js"></script>
+  <script src="js/04_interfaz.js"></script>
+  <script src="js/05_simulacion.js"></script>
+  <script src="js/06_dia.js"></script>
+  <script type="module" src="js/escena/main.js"></script>
+</body>
+</html>
